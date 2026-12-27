@@ -1,0 +1,398 @@
+name: Build RealLinux Offline ARM64 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Generate Android project source files
+        run: |
+          mkdir -p app/src/main/java/com/reallinux/app app/src/main/res/layout app/src/main/res/values app/src/main/assets app/src/main/jniLibs/arm64-v8a
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "RealLinux"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.reallinux.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.reallinux.app"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+                  ndk {
+                      abiFilters += listOf("arm64-v8a")
+                  }
+              }
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:extractNativeLibs="true"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.RealLinux">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
+              <string name="app_name">RealLinux</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/themes.xml
+          <resources>
+              <style name="Theme.RealLinux" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowBackground">#0D1117</item>
+                  <item name="android:statusBarColor">#0D1117</item>
+                  <item name="android:navigationBarColor">#161B22</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#0D1117"
+              android:orientation="vertical"
+              android:padding="10dp">
+              <TextView
+                  android:id="@+id/statusBar"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="#161B22"
+                  android:fontFamily="monospace"
+                  android:padding="8dp"
+                  android:text="RealLinux (Alpine ARM64 via native PRoot)"
+                  android:textColor="#58A6FF"
+                  android:textSize="12sp" />
+              <ScrollView
+                  android:id="@+id/terminalScroll"
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_marginTop="6dp"
+                  android:layout_weight="1"
+                  android:background="#010409"
+                  android:padding="8dp">
+                  <TextView
+                      android:id="@+id/terminalOutput"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:fontFamily="monospace"
+                      android:textColor="#C9D1D9"
+                      android:textIsSelectable="true"
+                      android:textSize="13sp" />
+              </ScrollView>
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal">
+                  <EditText
+                      android:id="@+id/commandInput"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:background="#161B22"
+                      android:fontFamily="monospace"
+                      android:hint="Enter Linux command (e.g. uname -a)"
+                      android:imeOptions="actionSend"
+                      android:inputType="textNoSuggestions"
+                      android:padding="10dp"
+                      android:singleLine="true"
+                      android:textColor="#E6EDF3"
+                      android:textColorHint="#8B949E"
+                      android:textSize="14sp" />
+                  <Button
+                      android:id="@+id/sendButton"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:backgroundTint="#238636"
+                      android:text="Run"
+                      android:textColor="#FFFFFF" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/reallinux/app/MainActivity.kt
+          package com.reallinux.app
+
+          import android.os.Bundle
+          import android.view.KeyEvent
+          import android.view.inputmethod.EditorInfo
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import java.io.BufferedWriter
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.io.OutputStreamWriter
+          import kotlin.concurrent.thread
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var terminalOutput: TextView
+              private lateinit var terminalScroll: ScrollView
+              private lateinit var statusBar: TextView
+              private lateinit var commandInput: EditText
+              private lateinit var sendButton: Button
+              private var shellProcess: Process? = null
+              private var shellWriter: BufferedWriter? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+                  terminalOutput = findViewById(R.id.terminalOutput)
+                  terminalScroll = findViewById(R.id.terminalScroll)
+                  statusBar = findViewById(R.id.statusBar)
+                  commandInput = findViewById(R.id.commandInput)
+                  sendButton = findViewById(R.id.sendButton)
+                  sendButton.setOnClickListener { submitCommand() }
+                  commandInput.setOnEditorActionListener { _, actionId, event ->
+                      if (actionId == EditorInfo.IME_ACTION_SEND ||
+                          (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                      ) {
+                          submitCommand()
+                          true
+                      } else false
+                  }
+                  thread { bootstrapAndLaunch() }
+              }
+
+              private fun bootstrapAndLaunch() {
+                  val rootfsDir = File(filesDir, "alpine")
+                  val marker = File(rootfsDir, ".installed")
+                  val tmpDir = File(cacheDir, "proot_tmp").apply { mkdirs() }
+                  if (!marker.exists()) {
+                      setStatus("Extracting offline Alpine Linux ARM64 rootfs...")
+                      appendLine("[*] Extracting bundled Alpine Linux ARM64 rootfs...")
+                      try {
+                          rootfsDir.mkdirs()
+                          val tarFile = File(cacheDir, "alpine-rootfs.tar.gz")
+                          assets.open("alpine-rootfs.tar.gz").use { input ->
+                              FileOutputStream(tarFile).use { output -> input.copyTo(output) }
+                          }
+                          val p = ProcessBuilder("/system/bin/tar", "-xzf", tarFile.absolutePath, "-C", rootfsDir.absolutePath)
+                              .redirectErrorStream(true).start()
+                          val out = p.inputStream.bufferedReader().readText()
+                          val code = p.waitFor()
+                          tarFile.delete()
+                          if (code != 0) {
+                              appendLine("[!] tar failed ($code): $out")
+                              setStatus("Extraction failed")
+                              return
+                          }
+                          File(rootfsDir, "etc/resolv.conf").apply {
+                              parentFile?.mkdirs()
+                              writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
+                          }
+                          marker.writeText("ok")
+                          appendLine("[+] Done. Launching native ARM64 Alpine shell...")
+                      } catch (e: Exception) {
+                          appendLine("[!] Error: ${e.message}")
+                          setStatus("Error")
+                          return
+                      }
+                  }
+                  startProotShell(rootfsDir, tmpDir)
+              }
+
+              private fun startProotShell(rootfsDir: File, tmpDir: File) {
+                  val prootBin = File(applicationInfo.nativeLibraryDir, "libproot.so")
+                  val loaderBin = File(applicationInfo.nativeLibraryDir, "libproot-loader.so")
+                  if (!prootBin.exists()) {
+                      appendLine("[!] Missing PRoot at ${prootBin.absolutePath}")
+                      setStatus("Missing PRoot")
+                      return
+                  }
+                  val cmd = listOf(
+                      prootBin.absolutePath, "--link2symlink", "-0",
+                      "-r", rootfsDir.absolutePath,
+                      "-b", "/dev", "-b", "/proc", "-b", "/sys",
+                      "-w", "/root", "/bin/sh", "-l"
+                  )
+                  val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                  val env = pb.environment()
+                  env["HOME"] = "/root"
+                  env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                  env["TERM"] = "xterm-256color"
+                  env["PROOT_TMP_DIR"] = tmpDir.absolutePath
+                  if (loaderBin.exists()) env["PROOT_LOADER"] = loaderBin.absolutePath
+                  try {
+                      val proc = pb.start()
+                      shellProcess = proc
+                      shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
+                      setStatus("Running: Alpine Linux ARM64 (native via PRoot)")
+                      appendLine("=== Real Alpine Linux (ARM64, no CPU emulation) ===")
+                      val reader = proc.inputStream.bufferedReader()
+                      val buf = CharArray(1024)
+                      while (true) {
+                          val n = reader.read(buf)
+                          if (n <= 0) break
+                          appendText(String(buf, 0, n))
+                      }
+                      val exitCode = proc.waitFor()
+                      appendLine("\n[Exited with code $exitCode]")
+                      setStatus("Exited ($exitCode)")
+                  } catch (e: Exception) {
+                      appendLine("[!] Launch failed: ${e.message}")
+                      setStatus("Launch failed")
+                  }
+              }
+
+              private fun submitCommand() {
+                  val cmd = commandInput.text.toString()
+                  if (cmd.isEmpty()) return
+                  commandInput.setText("")
+                  appendLine("$ $cmd")
+                  val w = shellWriter ?: return appendLine("[!] Shell not running.")
+                  thread {
+                      try {
+                          w.write(cmd); w.newLine(); w.flush()
+                      } catch (e: Exception) {
+                          appendLine("[!] Write error: ${e.message}")
+                      }
+                  }
+              }
+
+              private fun setStatus(t: String) = runOnUiThread { statusBar.text = t }
+              private fun appendLine(l: String) = appendText("$l\n")
+              private fun appendText(t: String) = runOnUiThread {
+                  terminalOutput.append(t)
+                  terminalScroll.post { terminalScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  try { shellWriter?.close(); shellProcess?.destroy() } catch (_: Exception) {}
+              }
+          }
+          EOF
+
+      - name: Export real Alpine Linux ARM64 rootfs from Docker
+        run: |
+          docker pull --platform linux/arm64 alpine:latest
+          CID=$(docker create --platform linux/arm64 alpine:latest)
+          docker export "$CID" | gzip > app/src/main/assets/alpine-rootfs.tar.gz
+          docker rm "$CID"
+          ls -lh app/src/main/assets/alpine-rootfs.tar.gz
+
+      - name: Download Android NDK-built PRoot (ARM64 static talloc)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/proot_dl
+          gh release download --repo ahmed-alnassif/proot --pattern 'proot-aarch64.zip' --dir /tmp/proot_dl
+          unzip -o /tmp/proot_dl/proot-aarch64.zip -d /tmp/proot_dl/extracted
+          PROOT_BIN=$(find /tmp/proot_dl/extracted -type f -name 'proot' | head -n 1)
+          LOADER_BIN=$(find /tmp/proot_dl/extracted -type f -name 'loader' | head -n 1)
+          cp "$PROOT_BIN" app/src/main/jniLibs/arm64-v8a/libproot.so
+          if [ -n "$LOADER_BIN" ]; then
+            cp "$LOADER_BIN" app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          fi
+          chmod +x app/src/main/jniLibs/arm64-v8a/*.so
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealLinux-arm64-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
