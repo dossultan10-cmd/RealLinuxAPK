@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "3.0-ubuntu16-gui"
+                  versionCode = 4
+                  versionName = "4.0-ubuntu16-gui"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -345,6 +345,10 @@ jobs:
                       cacheMode = WebSettings.LOAD_DEFAULT
                       useWideViewPort = true
                       loadWithOverviewMode = true
+                      mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                      setSupportZoom(true)
+                      builtInZoomControls = true
+                      displayZoomControls = false
                   }
 
                   cornerTypeBtn.setOnClickListener {
@@ -501,6 +505,43 @@ jobs:
                       "-b", "/dev", "-b", "/proc", "-b", "/sys",
                       "-w", "/root", "/bin/bash", "-l"
                   )
+                  val novncDir = File(rootfsDir, "usr/share/novnc")
+                  val vncHtml = File(novncDir, "vnc.html")
+                  val vncAutoHtml = File(novncDir, "vnc_auto.html")
+                  if (!vncHtml.exists() && vncAutoHtml.exists()) {
+                      try { Os.symlink("vnc_auto.html", vncHtml.absolutePath) } catch (_: Exception) { vncAutoHtml.copyTo(vncHtml, true) }
+                  }
+                  val guiScript = File(rootfsDir, "root/start-gui.sh")
+                  guiScript.parentFile?.mkdirs()
+                  guiScript.writeText(
+                      """#!/bin/sh
+          export DISPLAY=:1
+          export QT_X11_NO_MITSHM=1
+          export GDK_USE_XFT=1
+          mkdir -p /tmp/.X11-unix /var/log
+          chmod 1777 /tmp /tmp/.X11-unix
+          rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/xvfb.log /tmp/x11vnc.log /tmp/websockify.log
+          echo "[gui] Starting Xvfb..."
+          Xvfb :1 -screen 0 1024x600x16 -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          echo "[gui] Starting openbox, tint2, xterm..."
+          openbox >/tmp/openbox.log 2>&1 &
+          tint2 >/tmp/tint2.log 2>&1 &
+          xterm >/tmp/xterm.log 2>&1 &
+          sleep 1
+          echo "[gui] Starting x11vnc..."
+          x11vnc -display :1 -nopw -forever -shared -noshm -listen 127.0.0.1 -rfbport 5900 -bg -o /tmp/x11vnc.log
+          sleep 2
+          echo "[gui] Starting websockify (noVNC) on port 6080..."
+          if command -v websockify >/dev/null 2>&1; then
+            websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
+          else
+            /usr/share/novnc/utils/launch.sh --vnc 127.0.0.1:5900 --listen 6080 >/tmp/websockify.log 2>&1 &
+          fi
+          echo "[gui] Done launching services."
+          """
+                  )
+                  guiScript.setExecutable(true, false)
                   val pb = ProcessBuilder(cmd).redirectErrorStream(true)
                   val env = pb.environment()
                   env["HOME"] = "/root"
@@ -508,6 +549,7 @@ jobs:
                   env["TERM"] = "xterm-256color"
                   env["DISPLAY"] = ":1"
                   env["PROOT_TMP_DIR"] = tmpDir.absolutePath
+                  env["PROOT_NO_SECCOMP"] = "1"
                   if (loaderBin.exists()) env["PROOT_LOADER"] = loaderBin.absolutePath
                   try {
                       val proc = pb.start()
@@ -518,18 +560,29 @@ jobs:
                       appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
 
                       thread {
-                          Thread.sleep(600)
-                          runShellCommand("sh /root/start-gui.sh &")
-                          for (i in 1..40) {
+                          Thread.sleep(1000)
+                          runShellCommand("sh /root/start-gui.sh")
+                          var vncReady = false
+                          var wsReady = false
+                          for (i in 1..60) {
                               Thread.sleep(500)
-                              try {
-                                  Socket("127.0.0.1", 6080).use { }
+                              if (!vncReady) {
+                                  try { Socket("127.0.0.1", 5900).use { vncReady = true; appendLine("[+] x11vnc listening on 5900") } } catch (_: Exception) {}
+                              }
+                              if (!wsReady) {
+                                  try { Socket("127.0.0.1", 6080).use { wsReady = true; appendLine("[+] noVNC/websockify listening on 6080") } } catch (_: Exception) {}
+                              }
+                              if (vncReady && wsReady) {
                                   runOnUiThread {
                                       setStatus("Ubuntu 16.04 Desktop GUI Ready!")
                                       showGui()
                                   }
                                   break
-                              } catch (_: Exception) {}
+                              }
+                          }
+                          if (!vncReady || !wsReady) {
+                              appendLine("[!] VNC/noVNC did not start in time (vnc=$vncReady, ws=$wsReady). Showing logs:")
+                              runShellCommand("echo '--- xvfb ---'; cat /tmp/xvfb.log; echo '--- x11vnc ---'; cat /tmp/x11vnc.log; echo '--- websockify ---'; cat /tmp/websockify.log; echo '--- novnc dir ---'; ls -la /usr/share/novnc")
                           }
                       }
 
@@ -586,10 +639,12 @@ jobs:
           FROM --platform=linux/arm64 arm64v8/ubuntu:16.04
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              xvfb x11vnc openbox tint2 xterm novnc websockify dbus-x11 x11-xserver-utils \
+              xvfb x11vnc openbox tint2 xterm novnc websockify dbus-x11 x11-xserver-utils python-numpy \
               && apt-get clean \
               && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-          RUN ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html || true
+          RUN if [ ! -f /usr/share/novnc/vnc.html ] && [ -f /usr/share/novnc/vnc_auto.html ]; then ln -sf /usr/share/novnc/vnc_auto.html /usr/share/novnc/vnc.html; fi \
+              && if [ -f /usr/share/novnc/vnc.html ]; then ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html; fi \
+              && ls -la /usr/share/novnc
           RUN printf '#!/bin/sh\nexport DISPLAY=:1\nXvfb :1 -screen 0 1024x600x16 &\nsleep 1\nopenbox &\ntint2 &\nxterm &\nx11vnc -display :1 -nopw -forever -shared -rfbport 5900 -bg\nwebsockify --web /usr/share/novnc 6080 localhost:5900\n' > /root/start-gui.sh \
               && chmod +x /root/start-gui.sh
           DF
