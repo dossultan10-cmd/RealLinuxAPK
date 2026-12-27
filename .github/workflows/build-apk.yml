@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 4
-                  versionName = "4.0-ubuntu16-gui"
+                  versionCode = 5
+                  versionName = "5.0-ubuntu16-directfb-gpu"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -111,16 +111,17 @@ jobs:
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:allowBackup="false"
-                  android:usesCleartextTraffic="true"
+                  android:hardwareAccelerated="true"
+                  android:largeHeap="true"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.RealLinux">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
+                      android:screenOrientation="sensorLandscape"
                       android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -133,7 +134,7 @@ jobs:
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
-              <string name="app_name">Ubuntu 16.04</string>
+              <string name="app_name">Ubuntu 16.04 GPU</string>
           </resources>
           EOF
 
@@ -154,8 +155,8 @@ jobs:
               android:layout_height="match_parent"
               android:background="#0D1117">
 
-              <WebView
-                  android:id="@+id/guiWebView"
+              <SurfaceView
+                  android:id="@+id/fbSurface"
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
                   android:visibility="gone" />
@@ -177,7 +178,7 @@ jobs:
                       android:background="#161B22"
                       android:fontFamily="monospace"
                       android:padding="8dp"
-                      android:text="Ubuntu 16.04 ARM64 (Real Linux + Offline GUI)"
+                      android:text="Ubuntu 16.04 ARM64 — Direct Framebuffer (No VNC)"
                       android:textColor="#E95420"
                       android:textSize="12sp" />
 
@@ -280,22 +281,22 @@ jobs:
 
           import android.annotation.SuppressLint
           import android.content.Context
-          import android.net.Uri
+          import android.graphics.Bitmap
+          import android.graphics.Rect
           import android.os.Bundle
+          import android.system.Os
           import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.SurfaceView
           import android.view.View
           import android.view.inputmethod.EditorInfo
           import android.view.inputmethod.InputMethodManager
-          import android.webkit.WebSettings
-          import android.webkit.WebView
-          import android.webkit.WebViewClient
           import android.widget.Button
           import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
-          import android.system.Os
           import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
           import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
           import java.io.BufferedInputStream
@@ -303,11 +304,16 @@ jobs:
           import java.io.File
           import java.io.FileOutputStream
           import java.io.OutputStreamWriter
-          import java.net.Socket
+          import java.io.RandomAccessFile
+          import java.nio.ByteOrder
+          import java.nio.channels.FileChannel
           import kotlin.concurrent.thread
 
           class MainActivity : AppCompatActivity() {
-              private lateinit var guiWebView: WebView
+              private val fbW = 800
+              private val fbH = 480
+
+              private lateinit var fbSurface: SurfaceView
               private lateinit var consoleContainer: LinearLayout
               private lateinit var inputBar: LinearLayout
               private lateinit var terminalOutput: TextView
@@ -321,13 +327,14 @@ jobs:
               private var shellProcess: Process? = null
               private var shellWriter: BufferedWriter? = null
               private var showingGui = false
+              @Volatile private var running = true
 
-              @SuppressLint("SetJavaScriptEnabled")
+              @SuppressLint("ClickableViewAccessibility")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
 
-                  guiWebView = findViewById(R.id.guiWebView)
+                  fbSurface = findViewById(R.id.fbSurface)
                   consoleContainer = findViewById(R.id.consoleContainer)
                   inputBar = findViewById(R.id.inputBar)
                   terminalOutput = findViewById(R.id.terminalOutput)
@@ -338,19 +345,17 @@ jobs:
                   cornerTypeBtn = findViewById(R.id.cornerTypeBtn)
                   toggleViewBtn = findViewById(R.id.toggleViewBtn)
 
-                  guiWebView.webViewClient = WebViewClient()
-                  guiWebView.settings.apply {
-                      javaScriptEnabled = true
-                      domStorageEnabled = true
-                      cacheMode = WebSettings.LOAD_DEFAULT
-                      useWideViewPort = true
-                      loadWithOverviewMode = true
-                      mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                      setSupportZoom(true)
-                      builtInZoomControls = true
-                      displayZoomControls = false
+                  // Forward taps on GPU SurfaceView directly to X11 via xdotool
+                  fbSurface.setOnTouchListener { v, event ->
+                      if (event.action == MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
+                          val x = (event.x / v.width * fbW).toInt().coerceIn(0, fbW - 1)
+                          val y = (event.y / v.height * fbH).toInt().coerceIn(0, fbH - 1)
+                          thread { runShellCommand("DISPLAY=:1 xdotool mousemove $x $y click 1 >/dev/null 2>&1 &") }
+                      }
+                      true
                   }
 
+                  // Top-left corner trigger opens/closes the typing bar + soft keyboard
                   cornerTypeBtn.setOnClickListener {
                       val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                       if (inputBar.visibility == View.VISIBLE) {
@@ -382,41 +387,27 @@ jobs:
                   thread { bootstrapAndLaunch() }
               }
 
-              private fun localVncUri(): String {
-                  return Uri.Builder()
-                      .scheme("http")
-                      .encodedAuthority("127.0.0.1:6080")
-                      .appendPath("vnc.html")
-                      .appendQueryParameter("autoconnect", "true")
-                      .appendQueryParameter("resize", "scale")
-                      .appendQueryParameter("host", "127.0.0.1")
-                      .appendQueryParameter("port", "6080")
-                      .build()
-                      .toString()
-              }
-
               private fun showGui() {
                   showingGui = true
-                  guiWebView.visibility = View.VISIBLE
+                  fbSurface.visibility = View.VISIBLE
                   consoleContainer.visibility = View.GONE
                   toggleViewBtn.text = "CLI"
-                  guiWebView.loadUrl(localVncUri())
               }
 
               private fun showConsole() {
                   showingGui = false
-                  guiWebView.visibility = View.GONE
+                  fbSurface.visibility = View.GONE
                   consoleContainer.visibility = View.VISIBLE
                   toggleViewBtn.text = "GUI"
               }
 
               private fun bootstrapAndLaunch() {
                   val rootfsDir = File(filesDir, "ubuntu16")
-                  val marker = File(rootfsDir, ".installed_v3")
+                  val marker = File(rootfsDir, ".installed_v5")
                   val tmpDir = File(cacheDir, "proot_tmp").apply { mkdirs() }
                   if (!marker.exists()) {
-                      setStatus("Extracting offline Ubuntu 16.04 ARM64 + GUI...")
-                      appendLine("[*] Extracting bundled Ubuntu 16.04 ARM64 desktop rootfs...")
+                      setStatus("Extracting offline Ubuntu 16.04 ARM64...")
+                      appendLine("[*] First launch: extracting Ubuntu 16.04 (No VNC / Direct FB)...")
                       try {
                           if (rootfsDir.exists()) rootfsDir.deleteRecursively()
                           rootfsDir.mkdirs()
@@ -452,9 +443,7 @@ jobs:
                                                   }
                                                   entry.isFile -> {
                                                       outFile.parentFile?.mkdirs()
-                                                      FileOutputStream(outFile).use { out ->
-                                                          tarIn.copyTo(out)
-                                                      }
+                                                      FileOutputStream(outFile).use { out -> tarIn.copyTo(out) }
                                                       try {
                                                           Os.chmod(outFile.absolutePath, entry.mode and 0xFFF)
                                                       } catch (_: Exception) {
@@ -472,7 +461,6 @@ jobs:
                                   }
                               }
                           }
-                          appendLine("[+] Extracted $count entries.")
                           File(rootfsDir, "dev").mkdirs()
                           File(rootfsDir, "proc").mkdirs()
                           File(rootfsDir, "sys").mkdirs()
@@ -481,7 +469,7 @@ jobs:
                               writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                           }
                           marker.writeText("ok")
-                          appendLine("[+] Extraction complete. Starting Ubuntu 16.04 GUI & shell...")
+                          appendLine("[+] Extracted $count entries.")
                       } catch (e: Exception) {
                           appendLine("[!] Error (${e.javaClass.simpleName}): ${e.message}")
                           setStatus("Error")
@@ -499,18 +487,7 @@ jobs:
                       setStatus("Missing PRoot")
                       return
                   }
-                  val cmd = listOf(
-                      prootBin.absolutePath, "--link2symlink", "-0",
-                      "-r", rootfsDir.absolutePath,
-                      "-b", "/dev", "-b", "/proc", "-b", "/sys",
-                      "-w", "/root", "/bin/bash", "-l"
-                  )
-                  val novncDir = File(rootfsDir, "usr/share/novnc")
-                  val vncHtml = File(novncDir, "vnc.html")
-                  val vncAutoHtml = File(novncDir, "vnc_auto.html")
-                  if (!vncHtml.exists() && vncAutoHtml.exists()) {
-                      try { Os.symlink("vnc_auto.html", vncHtml.absolutePath) } catch (_: Exception) { vncAutoHtml.copyTo(vncHtml, true) }
-                  }
+
                   val guiScript = File(rootfsDir, "root/start-gui.sh")
                   guiScript.parentFile?.mkdirs()
                   guiScript.writeText(
@@ -518,30 +495,27 @@ jobs:
           export DISPLAY=:1
           export QT_X11_NO_MITSHM=1
           export GDK_USE_XFT=1
-          mkdir -p /tmp/.X11-unix /var/log
-          chmod 1777 /tmp /tmp/.X11-unix
-          rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/xvfb.log /tmp/x11vnc.log /tmp/websockify.log
-          echo "[gui] Starting Xvfb..."
-          Xvfb :1 -screen 0 1024x600x16 -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
+          mkdir -p /tmp/.X11-unix /tmp/fb
+          chmod 1777 /tmp /tmp/.X11-unix /tmp/fb
+          rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/fb/Xvfb_screen0 /tmp/xvfb.log /tmp/openbox.log
+          echo "[fb] Starting Xvfb direct framebuffer (${fbW}x${fbH}x32)..."
+          Xvfb :1 -screen 0 ${fbW}x${fbH}x32 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
           sleep 2
-          echo "[gui] Starting openbox, tint2, xterm..."
+          echo "[fb] Starting openbox, tint2, xterm..."
           openbox >/tmp/openbox.log 2>&1 &
-          tint2 >/tmp/tint2.log 2>&1 &
-          xterm >/tmp/xterm.log 2>&1 &
-          sleep 1
-          echo "[gui] Starting x11vnc..."
-          x11vnc -display :1 -nopw -forever -shared -noshm -listen 127.0.0.1 -rfbport 5900 -bg -o /tmp/x11vnc.log
-          sleep 2
-          echo "[gui] Starting websockify (noVNC) on port 6080..."
-          if command -v websockify >/dev/null 2>&1; then
-            websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
-          else
-            /usr/share/novnc/utils/launch.sh --vnc 127.0.0.1:5900 --listen 6080 >/tmp/websockify.log 2>&1 &
-          fi
-          echo "[gui] Done launching services."
+          tint2 >/dev/null 2>&1 &
+          xterm >/dev/null 2>&1 &
+          echo "[fb] Ready."
           """
                   )
                   guiScript.setExecutable(true, false)
+
+                  val cmd = listOf(
+                      prootBin.absolutePath, "--link2symlink", "-0",
+                      "-r", rootfsDir.absolutePath,
+                      "-b", "/dev", "-b", "/proc", "-b", "/sys",
+                      "-w", "/root", "/bin/bash", "-l"
+                  )
                   val pb = ProcessBuilder(cmd).redirectErrorStream(true)
                   val env = pb.environment()
                   env["HOME"] = "/root"
@@ -551,39 +525,19 @@ jobs:
                   env["PROOT_TMP_DIR"] = tmpDir.absolutePath
                   env["PROOT_NO_SECCOMP"] = "1"
                   if (loaderBin.exists()) env["PROOT_LOADER"] = loaderBin.absolutePath
+
                   try {
                       val proc = pb.start()
                       shellProcess = proc
                       shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
-                      setStatus("Ubuntu 16.04 ARM64 running — starting desktop GUI...")
-                      appendLine("=== Real Ubuntu 16.04 LTS ARM64 (no CPU emulation) ===")
+                      setStatus("Starting Ubuntu 16.04 direct framebuffer (No VNC)...")
+                      appendLine("=== Ubuntu 16.04 ARM64 — Direct GPU Surface (No VNC, No WebView) ===")
                       appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
 
                       thread {
-                          Thread.sleep(1000)
+                          Thread.sleep(800)
                           runShellCommand("sh /root/start-gui.sh")
-                          var vncReady = false
-                          var wsReady = false
-                          for (i in 1..60) {
-                              Thread.sleep(500)
-                              if (!vncReady) {
-                                  try { Socket("127.0.0.1", 5900).use { vncReady = true; appendLine("[+] x11vnc listening on 5900") } } catch (_: Exception) {}
-                              }
-                              if (!wsReady) {
-                                  try { Socket("127.0.0.1", 6080).use { wsReady = true; appendLine("[+] noVNC/websockify listening on 6080") } } catch (_: Exception) {}
-                              }
-                              if (vncReady && wsReady) {
-                                  runOnUiThread {
-                                      setStatus("Ubuntu 16.04 Desktop GUI Ready!")
-                                      showGui()
-                                  }
-                                  break
-                              }
-                          }
-                          if (!vncReady || !wsReady) {
-                              appendLine("[!] VNC/noVNC did not start in time (vnc=$vncReady, ws=$wsReady). Showing logs:")
-                              runShellCommand("echo '--- xvfb ---'; cat /tmp/xvfb.log; echo '--- x11vnc ---'; cat /tmp/x11vnc.log; echo '--- websockify ---'; cat /tmp/websockify.log; echo '--- novnc dir ---'; ls -la /usr/share/novnc")
-                          }
+                          startFramebufferRenderer(File(rootfsDir, "tmp/fb/Xvfb_screen0"))
                       }
 
                       val reader = proc.inputStream.bufferedReader()
@@ -600,6 +554,73 @@ jobs:
                       appendLine("[!] Launch failed: ${e.message}")
                       setStatus("Launch failed")
                   }
+              }
+
+              private fun startFramebufferRenderer(fbFile: File) {
+                  val expectedBytes = fbW * fbH * 4
+                  var found = false
+                  for (i in 1..60) {
+                      if (!running) return
+                      if (fbFile.exists() && fbFile.length() >= expectedBytes) {
+                          found = true
+                          break
+                      }
+                      Thread.sleep(500)
+                  }
+                  if (!found) {
+                      appendLine("[!] Framebuffer not created at ${fbFile.absolutePath}. Showing Xvfb log:")
+                      runShellCommand("echo '--- xvfb ---'; cat /tmp/xvfb.log; echo '--- openbox ---'; cat /tmp/openbox.log")
+                      return
+                  }
+
+                  appendLine("[+] Memory-mapping Xvfb_screen0 directly onto hardware GPU SurfaceView!")
+                  runOnUiThread { showGui() }
+
+                  val raf = RandomAccessFile(fbFile, "r")
+                  val map = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, fbFile.length())
+                  map.order(ByteOrder.BIG_ENDIAN)
+                  val headerSize = map.getInt(0)
+                  val ncolors = map.getInt(76)
+                  val pixelOffset = (headerSize + ncolors * 12).coerceAtLeast(0)
+                  if (pixelOffset + expectedBytes > fbFile.length()) {
+                      appendLine("[!] Invalid XWD header: offset=$pixelOffset len=${fbFile.length()}")
+                      raf.close()
+                      return
+                  }
+
+                  val bitmap = Bitmap.createBitmap(fbW, fbH, Bitmap.Config.ARGB_8888)
+                  val pixels = IntArray(fbW * fbH)
+                  val raw = ByteArray(expectedBytes)
+
+                  while (running) {
+                      try {
+                          val holder = fbSurface.holder
+                          if (showingGui && holder.surface != null && holder.surface.isValid) {
+                              map.position(pixelOffset)
+                              map.get(raw, 0, expectedBytes)
+                              var p = 0
+                              var bIdx = 0
+                              while (p < pixels.size) {
+                                  val b = raw[bIdx].toInt() and 0xFF
+                                  val g = raw[bIdx + 1].toInt() and 0xFF
+                                  val r = raw[bIdx + 2].toInt() and 0xFF
+                                  pixels[p] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                                  p++
+                                  bIdx += 4
+                              }
+                              bitmap.setPixels(pixels, 0, fbW, 0, 0, fbW, fbH)
+                              val canvas = holder.lockHardwareCanvas()
+                              if (canvas != null) {
+                                  canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
+                                  holder.unlockCanvasAndPost(canvas)
+                              }
+                          }
+                          Thread.sleep(50)
+                      } catch (_: Exception) {
+                          Thread.sleep(100)
+                      }
+                  }
+                  raf.close()
               }
 
               private fun runShellCommand(cmd: String) {
@@ -627,29 +648,25 @@ jobs:
               }
 
               override fun onDestroy() {
+                  running = false
                   super.onDestroy()
                   try { shellWriter?.close(); shellProcess?.destroy() } catch (_: Exception) {}
               }
           }
           EOF
 
-      - name: Build real Ubuntu 16.04 ARM64 desktop rootfs (offline GUI)
+      - name: Build lean Ubuntu 16.04 ARM64 desktop rootfs (no VNC)
         run: |
           cat << 'DF' > Dockerfile.ubuntu16
           FROM --platform=linux/arm64 arm64v8/ubuntu:16.04
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              xvfb x11vnc openbox tint2 xterm novnc websockify dbus-x11 x11-xserver-utils python-numpy \
+              xvfb openbox tint2 xterm xdotool dbus-x11 x11-xserver-utils \
               && apt-get clean \
               && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
-          RUN if [ ! -f /usr/share/novnc/vnc.html ] && [ -f /usr/share/novnc/vnc_auto.html ]; then ln -sf /usr/share/novnc/vnc_auto.html /usr/share/novnc/vnc.html; fi \
-              && if [ -f /usr/share/novnc/vnc.html ]; then ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html; fi \
-              && ls -la /usr/share/novnc
-          RUN printf '#!/bin/sh\nexport DISPLAY=:1\nXvfb :1 -screen 0 1024x600x16 &\nsleep 1\nopenbox &\ntint2 &\nxterm &\nx11vnc -display :1 -nopw -forever -shared -rfbport 5900 -bg\nwebsockify --web /usr/share/novnc 6080 localhost:5900\n' > /root/start-gui.sh \
-              && chmod +x /root/start-gui.sh
           DF
-          docker build --platform linux/arm64 -t ubuntu16-gui -f Dockerfile.ubuntu16 .
-          CID=$(docker create --platform linux/arm64 ubuntu16-gui)
+          docker build --platform linux/arm64 -t ubuntu16-directfb -f Dockerfile.ubuntu16 .
+          CID=$(docker create --platform linux/arm64 ubuntu16-directfb)
           docker export "$CID" | gzip -6 > app/src/main/assets/ubuntu-rootfs.tgz
           docker rm "$CID"
           ls -lh app/src/main/assets/ubuntu-rootfs.tgz
@@ -684,6 +701,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-Ubuntu16-GUI-arm64-apk
+          name: RealLinux-Ubuntu16-DirectFB-GPU-v5-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
