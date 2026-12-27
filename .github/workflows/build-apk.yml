@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "2.0-ubuntu16-gui"
+                  versionCode = 3
+                  versionName = "3.0-ubuntu16-gui"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -104,6 +104,7 @@ jobs:
           dependencies {
               implementation("androidx.core:core-ktx:1.13.1")
               implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("org.apache.commons:commons-compress:1.26.2")
           }
           EOF
 
@@ -294,6 +295,10 @@ jobs:
           import android.widget.ScrollView
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
+          import android.system.Os
+          import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+          import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+          import java.io.BufferedInputStream
           import java.io.BufferedWriter
           import java.io.File
           import java.io.FileOutputStream
@@ -403,7 +408,7 @@ jobs:
 
               private fun bootstrapAndLaunch() {
                   val rootfsDir = File(filesDir, "ubuntu16")
-                  val marker = File(rootfsDir, ".installed_v2")
+                  val marker = File(rootfsDir, ".installed_v3")
                   val tmpDir = File(cacheDir, "proot_tmp").apply { mkdirs() }
                   if (!marker.exists()) {
                       setStatus("Extracting offline Ubuntu 16.04 ARM64 + GUI...")
@@ -411,20 +416,62 @@ jobs:
                       try {
                           if (rootfsDir.exists()) rootfsDir.deleteRecursively()
                           rootfsDir.mkdirs()
-                          val tarFile = File(cacheDir, "ubuntu-rootfs.tgz")
-                          assets.open("ubuntu-rootfs.tgz").use { input ->
-                              FileOutputStream(tarFile).use { output -> input.copyTo(output) }
+                          var count = 0
+                          assets.open("ubuntu-rootfs.tgz").use { rawIn ->
+                              GzipCompressorInputStream(BufferedInputStream(rawIn, 65536)).use { gzIn ->
+                                  TarArchiveInputStream(gzIn).use { tarIn ->
+                                      var entry = tarIn.nextEntry
+                                      while (entry != null) {
+                                          val cleanName = entry.name.removePrefix("./").trimStart('/')
+                                          if (cleanName.isNotEmpty() &&
+                                              !cleanName.startsWith("dev/") &&
+                                              !cleanName.startsWith("proc/") &&
+                                              !cleanName.startsWith("sys/")
+                                          ) {
+                                              val outFile = File(rootfsDir, cleanName)
+                                              when {
+                                                  entry.isDirectory -> outFile.mkdirs()
+                                                  entry.isSymbolicLink -> {
+                                                      try {
+                                                          outFile.parentFile?.mkdirs()
+                                                          if (outFile.exists()) outFile.delete()
+                                                          Os.symlink(entry.linkName, outFile.absolutePath)
+                                                      } catch (_: Exception) {}
+                                                  }
+                                                  entry.isLink -> {
+                                                      try {
+                                                          val target = File(rootfsDir, entry.linkName.removePrefix("./").trimStart('/'))
+                                                          outFile.parentFile?.mkdirs()
+                                                          if (outFile.exists()) outFile.delete()
+                                                          if (target.exists()) Os.link(target.absolutePath, outFile.absolutePath)
+                                                      } catch (_: Exception) {}
+                                                  }
+                                                  entry.isFile -> {
+                                                      outFile.parentFile?.mkdirs()
+                                                      FileOutputStream(outFile).use { out ->
+                                                          tarIn.copyTo(out)
+                                                      }
+                                                      try {
+                                                          Os.chmod(outFile.absolutePath, entry.mode and 0xFFF)
+                                                      } catch (_: Exception) {
+                                                          if ((entry.mode and 0x49) != 0) outFile.setExecutable(true, false)
+                                                      }
+                                                  }
+                                              }
+                                              count++
+                                              if (count % 1500 == 0) {
+                                                  setStatus("Extracting Ubuntu 16.04... ($count files)")
+                                              }
+                                          }
+                                          entry = tarIn.nextEntry
+                                      }
+                                  }
+                              }
                           }
-                          val p = ProcessBuilder("/system/bin/tar", "-xzf", tarFile.absolutePath, "-C", rootfsDir.absolutePath)
-                              .redirectErrorStream(true).start()
-                          val out = p.inputStream.bufferedReader().readText()
-                          val code = p.waitFor()
-                          tarFile.delete()
-                          if (code != 0) {
-                              appendLine("[!] tar failed ($code): $out")
-                              setStatus("Extraction failed")
-                              return
-                          }
+                          appendLine("[+] Extracted $count entries.")
+                          File(rootfsDir, "dev").mkdirs()
+                          File(rootfsDir, "proc").mkdirs()
+                          File(rootfsDir, "sys").mkdirs()
                           File(rootfsDir, "etc/resolv.conf").apply {
                               parentFile?.mkdirs()
                               writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
