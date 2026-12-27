@@ -80,6 +80,9 @@ jobs:
                       abiFilters += listOf("arm64-v8a")
                   }
               }
+              androidResources {
+                  noCompress += listOf("tgz", "tar", "gz", "bin")
+              }
               packaging {
                   jniLibs {
                       useLegacyPackaging = true
@@ -260,8 +263,8 @@ jobs:
                       appendLine("[*] Extracting bundled Alpine Linux ARM64 rootfs...")
                       try {
                           rootfsDir.mkdirs()
-                          val tarFile = File(cacheDir, "alpine-rootfs.tar.gz")
-                          assets.open("alpine-rootfs.tar.gz").use { input ->
+                          val tarFile = File(cacheDir, "alpine-rootfs.tgz")
+                          assets.open("alpine-rootfs.tgz").use { input ->
                               FileOutputStream(tarFile).use { output -> input.copyTo(output) }
                           }
                           val p = ProcessBuilder("/system/bin/tar", "-xzf", tarFile.absolutePath, "-C", rootfsDir.absolutePath)
@@ -281,7 +284,7 @@ jobs:
                           marker.writeText("ok")
                           appendLine("[+] Done. Launching native ARM64 Alpine shell...")
                       } catch (e: Exception) {
-                          appendLine("[!] Error: ${e.message}")
+                          appendLine("[!] Error (${e.javaClass.simpleName}): ${e.message}")
                           setStatus("Error")
                           return
                       }
@@ -365,9 +368,9 @@ jobs:
         run: |
           docker pull --platform linux/arm64 alpine:latest
           CID=$(docker create --platform linux/arm64 alpine:latest)
-          docker export "$CID" | gzip > app/src/main/assets/alpine-rootfs.tar.gz
+          docker export "$CID" | gzip > app/src/main/assets/alpine-rootfs.tgz
           docker rm "$CID"
-          ls -lh app/src/main/assets/alpine-rootfs.tar.gz
+          ls -lh app/src/main/assets/alpine-rootfs.tgz
 
       - name: Download Android NDK-built PRoot (ARM64 static talloc)
         env:
@@ -392,6 +395,9 @@ jobs:
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
+
+      - name: Verify APK contents
+        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'alpine|proot'
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
