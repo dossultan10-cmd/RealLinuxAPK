@@ -16,6 +16,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Set up QEMU for ARM64 rootfs build
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: Install Android SDK components
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -74,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0-ubuntu16-gui"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -105,9 +110,10 @@ jobs:
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
               <application
                   android:allowBackup="false"
-                  android:extractNativeLibs="true"
+                  android:usesCleartextTraffic="true"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.RealLinux">
@@ -126,7 +132,7 @@ jobs:
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
-              <string name="app_name">RealLinux</string>
+              <string name="app_name">Ubuntu 16.04</string>
           </resources>
           EOF
 
@@ -142,53 +148,112 @@ jobs:
 
           cat << 'EOF' > app/src/main/res/layout/activity_main.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
-              android:background="#0D1117"
-              android:orientation="vertical"
-              android:padding="10dp">
-              <TextView
-                  android:id="@+id/statusBar"
+              android:background="#0D1117">
+
+              <WebView
+                  android:id="@+id/guiWebView"
                   android:layout_width="match_parent"
-                  android:layout_height="wrap_content"
-                  android:background="#161B22"
-                  android:fontFamily="monospace"
-                  android:padding="8dp"
-                  android:text="RealLinux (Alpine ARM64 via native PRoot)"
-                  android:textColor="#58A6FF"
-                  android:textSize="12sp" />
-              <ScrollView
-                  android:id="@+id/terminalScroll"
+                  android:layout_height="match_parent"
+                  android:visibility="gone" />
+
+              <LinearLayout
+                  android:id="@+id/consoleContainer"
                   android:layout_width="match_parent"
-                  android:layout_height="0dp"
-                  android:layout_marginTop="6dp"
-                  android:layout_weight="1"
-                  android:background="#010409"
-                  android:padding="8dp">
+                  android:layout_height="match_parent"
+                  android:orientation="vertical"
+                  android:paddingTop="48dp"
+                  android:paddingStart="10dp"
+                  android:paddingEnd="10dp"
+                  android:paddingBottom="10dp">
+
                   <TextView
-                      android:id="@+id/terminalOutput"
+                      android:id="@+id/statusBar"
                       android:layout_width="match_parent"
                       android:layout_height="wrap_content"
+                      android:background="#161B22"
                       android:fontFamily="monospace"
-                      android:textColor="#C9D1D9"
-                      android:textIsSelectable="true"
-                      android:textSize="13sp" />
-              </ScrollView>
+                      android:padding="8dp"
+                      android:text="Ubuntu 16.04 ARM64 (Real Linux + Offline GUI)"
+                      android:textColor="#E95420"
+                      android:textSize="12sp" />
+
+                  <ScrollView
+                      android:id="@+id/terminalScroll"
+                      android:layout_width="match_parent"
+                      android:layout_height="0dp"
+                      android:layout_marginTop="6dp"
+                      android:layout_weight="1"
+                      android:background="#010409"
+                      android:padding="8dp">
+
+                      <TextView
+                          android:id="@+id/terminalOutput"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:fontFamily="monospace"
+                          android:textColor="#C9D1D9"
+                          android:textIsSelectable="true"
+                          android:textSize="13sp" />
+                  </ScrollView>
+              </LinearLayout>
+
               <LinearLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="top|start"
+                  android:layout_margin="6dp"
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/cornerTypeBtn"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:backgroundTint="#DDE95420"
+                      android:minWidth="0dp"
+                      android:paddingStart="12dp"
+                      android:paddingEnd="12dp"
+                      android:text="⌨ TYPE"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="12sp" />
+
+                  <Button
+                      android:id="@+id/toggleViewBtn"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:layout_marginStart="6dp"
+                      android:backgroundTint="#CC161B22"
+                      android:minWidth="0dp"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="10dp"
+                      android:text="GUI"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="12sp" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/inputBar"
                   android:layout_width="match_parent"
                   android:layout_height="wrap_content"
-                  android:layout_marginTop="8dp"
+                  android:layout_gravity="bottom"
+                  android:background="#EE161B22"
                   android:gravity="center_vertical"
-                  android:orientation="horizontal">
+                  android:orientation="horizontal"
+                  android:padding="8dp"
+                  android:visibility="gone">
+
                   <EditText
                       android:id="@+id/commandInput"
                       android:layout_width="0dp"
                       android:layout_height="wrap_content"
                       android:layout_weight="1"
-                      android:background="#161B22"
+                      android:background="#0D1117"
                       android:fontFamily="monospace"
-                      android:hint="Enter Linux command (e.g. uname -a)"
+                      android:hint="Type command for Ubuntu..."
                       android:imeOptions="actionSend"
                       android:inputType="textNoSuggestions"
                       android:padding="10dp"
@@ -196,26 +261,36 @@ jobs:
                       android:textColor="#E6EDF3"
                       android:textColorHint="#8B949E"
                       android:textSize="14sp" />
+
                   <Button
                       android:id="@+id/sendButton"
                       android:layout_width="wrap_content"
                       android:layout_height="wrap_content"
                       android:layout_marginStart="6dp"
-                      android:backgroundTint="#238636"
+                      android:backgroundTint="#E95420"
                       android:text="Run"
                       android:textColor="#FFFFFF" />
               </LinearLayout>
-          </LinearLayout>
+          </FrameLayout>
           EOF
 
           cat << 'EOF' > app/src/main/java/com/reallinux/app/MainActivity.kt
           package com.reallinux.app
 
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.net.Uri
           import android.os.Bundle
           import android.view.KeyEvent
+          import android.view.View
           import android.view.inputmethod.EditorInfo
+          import android.view.inputmethod.InputMethodManager
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
@@ -223,25 +298,68 @@ jobs:
           import java.io.File
           import java.io.FileOutputStream
           import java.io.OutputStreamWriter
+          import java.net.Socket
           import kotlin.concurrent.thread
 
           class MainActivity : AppCompatActivity() {
+              private lateinit var guiWebView: WebView
+              private lateinit var consoleContainer: LinearLayout
+              private lateinit var inputBar: LinearLayout
               private lateinit var terminalOutput: TextView
               private lateinit var terminalScroll: ScrollView
               private lateinit var statusBar: TextView
               private lateinit var commandInput: EditText
               private lateinit var sendButton: Button
+              private lateinit var cornerTypeBtn: Button
+              private lateinit var toggleViewBtn: Button
+
               private var shellProcess: Process? = null
               private var shellWriter: BufferedWriter? = null
+              private var showingGui = false
 
+              @SuppressLint("SetJavaScriptEnabled")
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
+
+                  guiWebView = findViewById(R.id.guiWebView)
+                  consoleContainer = findViewById(R.id.consoleContainer)
+                  inputBar = findViewById(R.id.inputBar)
                   terminalOutput = findViewById(R.id.terminalOutput)
                   terminalScroll = findViewById(R.id.terminalScroll)
                   statusBar = findViewById(R.id.statusBar)
                   commandInput = findViewById(R.id.commandInput)
                   sendButton = findViewById(R.id.sendButton)
+                  cornerTypeBtn = findViewById(R.id.cornerTypeBtn)
+                  toggleViewBtn = findViewById(R.id.toggleViewBtn)
+
+                  guiWebView.webViewClient = WebViewClient()
+                  guiWebView.settings.apply {
+                      javaScriptEnabled = true
+                      domStorageEnabled = true
+                      cacheMode = WebSettings.LOAD_DEFAULT
+                      useWideViewPort = true
+                      loadWithOverviewMode = true
+                  }
+
+                  cornerTypeBtn.setOnClickListener {
+                      val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                      if (inputBar.visibility == View.VISIBLE) {
+                          inputBar.visibility = View.GONE
+                          imm.hideSoftInputFromWindow(commandInput.windowToken, 0)
+                      } else {
+                          inputBar.visibility = View.VISIBLE
+                          commandInput.requestFocus()
+                          commandInput.post {
+                              imm.showSoftInput(commandInput, InputMethodManager.SHOW_IMPLICIT)
+                          }
+                      }
+                  }
+
+                  toggleViewBtn.setOnClickListener {
+                      if (showingGui) showConsole() else showGui()
+                  }
+
                   sendButton.setOnClickListener { submitCommand() }
                   commandInput.setOnEditorActionListener { _, actionId, event ->
                       if (actionId == EditorInfo.IME_ACTION_SEND ||
@@ -251,20 +369,50 @@ jobs:
                           true
                       } else false
                   }
+
                   thread { bootstrapAndLaunch() }
               }
 
+              private fun localVncUri(): String {
+                  return Uri.Builder()
+                      .scheme("http")
+                      .encodedAuthority("127.0.0.1:6080")
+                      .appendPath("vnc.html")
+                      .appendQueryParameter("autoconnect", "true")
+                      .appendQueryParameter("resize", "scale")
+                      .appendQueryParameter("host", "127.0.0.1")
+                      .appendQueryParameter("port", "6080")
+                      .build()
+                      .toString()
+              }
+
+              private fun showGui() {
+                  showingGui = true
+                  guiWebView.visibility = View.VISIBLE
+                  consoleContainer.visibility = View.GONE
+                  toggleViewBtn.text = "CLI"
+                  guiWebView.loadUrl(localVncUri())
+              }
+
+              private fun showConsole() {
+                  showingGui = false
+                  guiWebView.visibility = View.GONE
+                  consoleContainer.visibility = View.VISIBLE
+                  toggleViewBtn.text = "GUI"
+              }
+
               private fun bootstrapAndLaunch() {
-                  val rootfsDir = File(filesDir, "alpine")
-                  val marker = File(rootfsDir, ".installed")
+                  val rootfsDir = File(filesDir, "ubuntu16")
+                  val marker = File(rootfsDir, ".installed_v2")
                   val tmpDir = File(cacheDir, "proot_tmp").apply { mkdirs() }
                   if (!marker.exists()) {
-                      setStatus("Extracting offline Alpine Linux ARM64 rootfs...")
-                      appendLine("[*] Extracting bundled Alpine Linux ARM64 rootfs...")
+                      setStatus("Extracting offline Ubuntu 16.04 ARM64 + GUI...")
+                      appendLine("[*] Extracting bundled Ubuntu 16.04 ARM64 desktop rootfs...")
                       try {
+                          if (rootfsDir.exists()) rootfsDir.deleteRecursively()
                           rootfsDir.mkdirs()
-                          val tarFile = File(cacheDir, "alpine-rootfs.tgz")
-                          assets.open("alpine-rootfs.tgz").use { input ->
+                          val tarFile = File(cacheDir, "ubuntu-rootfs.tgz")
+                          assets.open("ubuntu-rootfs.tgz").use { input ->
                               FileOutputStream(tarFile).use { output -> input.copyTo(output) }
                           }
                           val p = ProcessBuilder("/system/bin/tar", "-xzf", tarFile.absolutePath, "-C", rootfsDir.absolutePath)
@@ -282,7 +430,7 @@ jobs:
                               writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                           }
                           marker.writeText("ok")
-                          appendLine("[+] Done. Launching native ARM64 Alpine shell...")
+                          appendLine("[+] Extraction complete. Starting Ubuntu 16.04 GUI & shell...")
                       } catch (e: Exception) {
                           appendLine("[!] Error (${e.javaClass.simpleName}): ${e.message}")
                           setStatus("Error")
@@ -304,21 +452,40 @@ jobs:
                       prootBin.absolutePath, "--link2symlink", "-0",
                       "-r", rootfsDir.absolutePath,
                       "-b", "/dev", "-b", "/proc", "-b", "/sys",
-                      "-w", "/root", "/bin/sh", "-l"
+                      "-w", "/root", "/bin/bash", "-l"
                   )
                   val pb = ProcessBuilder(cmd).redirectErrorStream(true)
                   val env = pb.environment()
                   env["HOME"] = "/root"
                   env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                   env["TERM"] = "xterm-256color"
+                  env["DISPLAY"] = ":1"
                   env["PROOT_TMP_DIR"] = tmpDir.absolutePath
                   if (loaderBin.exists()) env["PROOT_LOADER"] = loaderBin.absolutePath
                   try {
                       val proc = pb.start()
                       shellProcess = proc
                       shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
-                      setStatus("Running: Alpine Linux ARM64 (native via PRoot)")
-                      appendLine("=== Real Alpine Linux (ARM64, no CPU emulation) ===")
+                      setStatus("Ubuntu 16.04 ARM64 running — starting desktop GUI...")
+                      appendLine("=== Real Ubuntu 16.04 LTS ARM64 (no CPU emulation) ===")
+                      appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
+
+                      thread {
+                          Thread.sleep(600)
+                          runShellCommand("sh /root/start-gui.sh &")
+                          for (i in 1..40) {
+                              Thread.sleep(500)
+                              try {
+                                  Socket("127.0.0.1", 6080).use { }
+                                  runOnUiThread {
+                                      setStatus("Ubuntu 16.04 Desktop GUI Ready!")
+                                      showGui()
+                                  }
+                                  break
+                              } catch (_: Exception) {}
+                          }
+                      }
+
                       val reader = proc.inputStream.bufferedReader()
                       val buf = CharArray(1024)
                       while (true) {
@@ -335,19 +502,21 @@ jobs:
                   }
               }
 
+              private fun runShellCommand(cmd: String) {
+                  val w = shellWriter ?: return
+                  try {
+                      w.write(cmd); w.newLine(); w.flush()
+                  } catch (e: Exception) {
+                      appendLine("[!] Write error: ${e.message}")
+                  }
+              }
+
               private fun submitCommand() {
                   val cmd = commandInput.text.toString()
                   if (cmd.isEmpty()) return
                   commandInput.setText("")
                   appendLine("$ $cmd")
-                  val w = shellWriter ?: return appendLine("[!] Shell not running.")
-                  thread {
-                      try {
-                          w.write(cmd); w.newLine(); w.flush()
-                      } catch (e: Exception) {
-                          appendLine("[!] Write error: ${e.message}")
-                      }
-                  }
+                  thread { runShellCommand(cmd) }
               }
 
               private fun setStatus(t: String) = runOnUiThread { statusBar.text = t }
@@ -364,13 +533,24 @@ jobs:
           }
           EOF
 
-      - name: Export real Alpine Linux ARM64 rootfs from Docker
+      - name: Build real Ubuntu 16.04 ARM64 desktop rootfs (offline GUI)
         run: |
-          docker pull --platform linux/arm64 alpine:latest
-          CID=$(docker create --platform linux/arm64 alpine:latest)
-          docker export "$CID" | gzip > app/src/main/assets/alpine-rootfs.tgz
+          cat << 'DF' > Dockerfile.ubuntu16
+          FROM --platform=linux/arm64 arm64v8/ubuntu:16.04
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              xvfb x11vnc openbox tint2 xterm novnc websockify dbus-x11 x11-xserver-utils \
+              && apt-get clean \
+              && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+          RUN ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html || true
+          RUN printf '#!/bin/sh\nexport DISPLAY=:1\nXvfb :1 -screen 0 1024x600x16 &\nsleep 1\nopenbox &\ntint2 &\nxterm &\nx11vnc -display :1 -nopw -forever -shared -rfbport 5900 -bg\nwebsockify --web /usr/share/novnc 6080 localhost:5900\n' > /root/start-gui.sh \
+              && chmod +x /root/start-gui.sh
+          DF
+          docker build --platform linux/arm64 -t ubuntu16-gui -f Dockerfile.ubuntu16 .
+          CID=$(docker create --platform linux/arm64 ubuntu16-gui)
+          docker export "$CID" | gzip -6 > app/src/main/assets/ubuntu-rootfs.tgz
           docker rm "$CID"
-          ls -lh app/src/main/assets/alpine-rootfs.tgz
+          ls -lh app/src/main/assets/ubuntu-rootfs.tgz
 
       - name: Download Android NDK-built PRoot (ARM64 static talloc)
         env:
@@ -397,11 +577,11 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Verify APK contents
-        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'alpine|proot'
+        run: unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'ubuntu|proot'
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-arm64-debug-apk
+          name: RealLinux-Ubuntu16-GUI-arm64-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
