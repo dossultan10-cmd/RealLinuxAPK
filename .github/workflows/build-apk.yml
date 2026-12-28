@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 5
-                  versionName = "5.0-ubuntu16-directfb-gpu"
+                  versionCode = 6
+                  versionName = "6.0-ubuntu16-directfb-tested"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -178,7 +178,7 @@ jobs:
                       android:background="#161B22"
                       android:fontFamily="monospace"
                       android:padding="8dp"
-                      android:text="Ubuntu 16.04 ARM64 — Direct Framebuffer (No VNC)"
+                      android:text="Ubuntu 16.04 ARM64 — Direct Framebuffer v6"
                       android:textColor="#E95420"
                       android:textSize="12sp" />
 
@@ -345,7 +345,6 @@ jobs:
                   cornerTypeBtn = findViewById(R.id.cornerTypeBtn)
                   toggleViewBtn = findViewById(R.id.toggleViewBtn)
 
-                  // Forward taps on GPU SurfaceView directly to X11 via xdotool
                   fbSurface.setOnTouchListener { v, event ->
                       if (event.action == MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
                           val x = (event.x / v.width * fbW).toInt().coerceIn(0, fbW - 1)
@@ -355,7 +354,6 @@ jobs:
                       true
                   }
 
-                  // Top-left corner trigger opens/closes the typing bar + soft keyboard
                   cornerTypeBtn.setOnClickListener {
                       val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                       if (inputBar.visibility == View.VISIBLE) {
@@ -491,22 +489,21 @@ jobs:
                   val guiScript = File(rootfsDir, "root/start-gui.sh")
                   guiScript.parentFile?.mkdirs()
                   guiScript.writeText(
-                      """#!/bin/sh
-          export DISPLAY=:1
-          export QT_X11_NO_MITSHM=1
-          export GDK_USE_XFT=1
-          mkdir -p /tmp/.X11-unix /tmp/fb
-          chmod 1777 /tmp /tmp/.X11-unix /tmp/fb
-          rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/fb/Xvfb_screen0 /tmp/xvfb.log /tmp/openbox.log
-          echo "[fb] Starting Xvfb direct framebuffer (${fbW}x${fbH}x32)..."
-          Xvfb :1 -screen 0 ${fbW}x${fbH}x32 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
-          sleep 2
-          echo "[fb] Starting openbox, tint2, xterm..."
-          openbox >/tmp/openbox.log 2>&1 &
-          tint2 >/dev/null 2>&1 &
-          xterm >/dev/null 2>&1 &
-          echo "[fb] Ready."
-          """
+                      "#!/bin/sh\n" +
+                      "export DISPLAY=:1\n" +
+                      "export QT_X11_NO_MITSHM=1\n" +
+                      "export GDK_USE_XFT=1\n" +
+                      "mkdir -p /tmp/.X11-unix /tmp/fb\n" +
+                      "chmod 1777 /tmp /tmp/.X11-unix /tmp/fb\n" +
+                      "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/fb/Xvfb_screen0 /tmp/xvfb.log /tmp/openbox.log\n" +
+                      "echo \"[fb] Starting Xvfb (${fbW}x${fbH}x24)...\"\n" +
+                      "Xvfb :1 -screen 0 ${fbW}x${fbH}x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &\n" +
+                      "sleep 2\n" +
+                      "ls -la /tmp/fb\n" +
+                      "openbox >/tmp/openbox.log 2>&1 &\n" +
+                      "tint2 >/dev/null 2>&1 &\n" +
+                      "xterm >/dev/null 2>&1 &\n" +
+                      "echo \"[fb] Desktop started.\"\n"
                   )
                   guiScript.setExecutable(true, false)
 
@@ -530,14 +527,18 @@ jobs:
                       val proc = pb.start()
                       shellProcess = proc
                       shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
-                      setStatus("Starting Ubuntu 16.04 direct framebuffer (No VNC)...")
-                      appendLine("=== Ubuntu 16.04 ARM64 — Direct GPU Surface (No VNC, No WebView) ===")
+                      setStatus("Starting Ubuntu 16.04 direct framebuffer (v6)...")
+                      appendLine("=== Ubuntu 16.04 ARM64 — Direct GPU Surface v6 (No VNC) ===")
                       appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
 
                       thread {
-                          Thread.sleep(800)
-                          runShellCommand("sh /root/start-gui.sh")
-                          startFramebufferRenderer(File(rootfsDir, "tmp/fb/Xvfb_screen0"))
+                          Thread.sleep(1000)
+                          if (proc.isAlive) {
+                              runShellCommand("sh /root/start-gui.sh")
+                              startFramebufferRenderer(File(rootfsDir, "tmp/fb/Xvfb_screen0"), proc)
+                          } else {
+                              appendLine("[!] PRoot shell exited before GUI launch!")
+                          }
                       }
 
                       val reader = proc.inputStream.bufferedReader()
@@ -548,79 +549,111 @@ jobs:
                           appendText(String(buf, 0, n))
                       }
                       val exitCode = proc.waitFor()
-                      appendLine("\n[Exited with code $exitCode]")
+                      appendLine("\n[PRoot exited with code $exitCode]")
                       setStatus("Exited ($exitCode)")
                   } catch (e: Exception) {
-                      appendLine("[!] Launch failed: ${e.message}")
+                      appendLine("[!] Launch failed (${e.javaClass.simpleName}): ${e.message}")
                       setStatus("Launch failed")
                   }
               }
 
-              private fun startFramebufferRenderer(fbFile: File) {
-                  val expectedBytes = fbW * fbH * 4
-                  var found = false
-                  for (i in 1..60) {
-                      if (!running) return
-                      if (fbFile.exists() && fbFile.length() >= expectedBytes) {
-                          found = true
-                          break
-                      }
-                      Thread.sleep(500)
-                  }
-                  if (!found) {
-                      appendLine("[!] Framebuffer not created at ${fbFile.absolutePath}. Showing Xvfb log:")
-                      runShellCommand("echo '--- xvfb ---'; cat /tmp/xvfb.log; echo '--- openbox ---'; cat /tmp/openbox.log")
-                      return
-                  }
+              private fun startFramebufferRenderer(fbFile: File, proc: Process) {
+                  var raf: RandomAccessFile? = null
+                  try {
+                      var headerSize = 0
+                      var width = 0
+                      var height = 0
+                      var bpp = 0
+                      var bytesPerLine = 0
+                      var ncolors = 0
+                      var pixelOffset = 0
+                      var ready = false
 
-                  appendLine("[+] Memory-mapping Xvfb_screen0 directly onto hardware GPU SurfaceView!")
-                  runOnUiThread { showGui() }
-
-                  val raf = RandomAccessFile(fbFile, "r")
-                  val map = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, fbFile.length())
-                  map.order(ByteOrder.BIG_ENDIAN)
-                  val headerSize = map.getInt(0)
-                  val ncolors = map.getInt(76)
-                  val pixelOffset = (headerSize + ncolors * 12).coerceAtLeast(0)
-                  if (pixelOffset + expectedBytes > fbFile.length()) {
-                      appendLine("[!] Invalid XWD header: offset=$pixelOffset len=${fbFile.length()}")
-                      raf.close()
-                      return
-                  }
-
-                  val bitmap = Bitmap.createBitmap(fbW, fbH, Bitmap.Config.ARGB_8888)
-                  val pixels = IntArray(fbW * fbH)
-                  val raw = ByteArray(expectedBytes)
-
-                  while (running) {
-                      try {
-                          val holder = fbSurface.holder
-                          if (showingGui && holder.surface != null && holder.surface.isValid) {
-                              map.position(pixelOffset)
-                              map.get(raw, 0, expectedBytes)
-                              var p = 0
-                              var bIdx = 0
-                              while (p < pixels.size) {
-                                  val b = raw[bIdx].toInt() and 0xFF
-                                  val g = raw[bIdx + 1].toInt() and 0xFF
-                                  val r = raw[bIdx + 2].toInt() and 0xFF
-                                  pixels[p] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                                  p++
-                                  bIdx += 4
-                              }
-                              bitmap.setPixels(pixels, 0, fbW, 0, 0, fbW, fbH)
-                              val canvas = holder.lockHardwareCanvas()
-                              if (canvas != null) {
-                                  canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
-                                  holder.unlockCanvasAndPost(canvas)
+                      for (i in 1..60) {
+                          if (!running || !proc.isAlive) break
+                          if (fbFile.exists() && fbFile.length() >= 100) {
+                              val testRaf = RandomAccessFile(fbFile, "r")
+                              val hdr = ByteArray(100)
+                              val got = testRaf.read(hdr)
+                              testRaf.close()
+                              if (got == 100) {
+                                  val bb = java.nio.ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+                                  headerSize = bb.getInt(0)
+                                  width = bb.getInt(16)
+                                  height = bb.getInt(20)
+                                  bpp = bb.getInt(44)
+                                  bytesPerLine = bb.getInt(48)
+                                  ncolors = bb.getInt(76)
+                                  pixelOffset = headerSize + ncolors * 12
+                                  val need = pixelOffset.toLong() + bytesPerLine.toLong() * height.toLong()
+                                  if (headerSize >= 100 && width > 0 && height > 0 && bpp == 32 && fbFile.length() >= need) {
+                                      ready = true
+                                      break
+                                  }
                               }
                           }
-                          Thread.sleep(50)
-                      } catch (_: Exception) {
-                          Thread.sleep(100)
+                          Thread.sleep(500)
                       }
+
+                      if (!ready) {
+                          appendLine("[!] Xvfb framebuffer not ready (exists=${fbFile.exists()} len=${if (fbFile.exists()) fbFile.length() else 0} w=$width h=$height bpp=$bpp hdr=$headerSize ncolors=$ncolors)")
+                          if (proc.isAlive) {
+                              runShellCommand("echo '--- xvfb ---'; cat /tmp/xvfb.log; echo '--- openbox ---'; cat /tmp/openbox.log")
+                          }
+                          return
+                      }
+
+                      appendLine("[+] XWD ready: ${width}x${height} bpp=$bpp stride=$bytesPerLine offset=$pixelOffset")
+                      runOnUiThread {
+                          setStatus("Ubuntu 16.04 Desktop Ready (${width}x${height})")
+                          showGui()
+                      }
+
+                      val frameBytes = bytesPerLine * height
+                      raf = RandomAccessFile(fbFile, "r")
+                      val map = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, fbFile.length())
+                      val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                      val pixels = IntArray(width * height)
+                      val raw = ByteArray(frameBytes)
+
+                      while (running && proc.isAlive) {
+                          try {
+                              val holder = fbSurface.holder
+                              if (showingGui && holder.surface != null && holder.surface.isValid) {
+                                  map.position(pixelOffset)
+                                  map.get(raw, 0, frameBytes)
+                                  var p = 0
+                                  for (y in 0 until height) {
+                                      var rowIdx = y * bytesPerLine
+                                      for (x in 0 until width) {
+                                          val b = raw[rowIdx].toInt() and 0xFF
+                                          val g = raw[rowIdx + 1].toInt() and 0xFF
+                                          val r = raw[rowIdx + 2].toInt() and 0xFF
+                                          pixels[p++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                                          rowIdx += 4
+                                      }
+                                  }
+                                  bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+                                  val canvas = try {
+                                      holder.lockHardwareCanvas()
+                                  } catch (_: Exception) {
+                                      holder.lockCanvas()
+                                  }
+                                  if (canvas != null) {
+                                      canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
+                                      holder.unlockCanvasAndPost(canvas)
+                                  }
+                              }
+                              Thread.sleep(50)
+                          } catch (_: Exception) {
+                              Thread.sleep(100)
+                          }
+                      }
+                  } catch (e: Exception) {
+                      appendLine("[!] Renderer error (${e.javaClass.simpleName}): ${e.message}")
+                  } finally {
+                      try { raf?.close() } catch (_: Exception) {}
                   }
-                  raf.close()
               }
 
               private fun runShellCommand(cmd: String) {
@@ -655,7 +688,7 @@ jobs:
           }
           EOF
 
-      - name: Build lean Ubuntu 16.04 ARM64 desktop rootfs (no VNC)
+      - name: Build & smoke-test Ubuntu 16.04 ARM64 Xvfb framebuffer
         run: |
           cat << 'DF' > Dockerfile.ubuntu16
           FROM --platform=linux/arm64 arm64v8/ubuntu:16.04
@@ -666,6 +699,15 @@ jobs:
               && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
           DF
           docker build --platform linux/arm64 -t ubuntu16-directfb -f Dockerfile.ubuntu16 .
+          echo "=== Live CI smoke test of Xvfb XWD header inside ARM64 container ==="
+          docker run --rm --platform linux/arm64 ubuntu16-directfb sh -c '
+            mkdir -p /tmp/.X11-unix /tmp/fb && chmod 1777 /tmp /tmp/.X11-unix /tmp/fb
+            Xvfb :1 -screen 0 800x480x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
+            sleep 3
+            ls -la /tmp/fb
+            cat /tmp/xvfb.log
+            test -f /tmp/fb/Xvfb_screen0
+          '
           CID=$(docker create --platform linux/arm64 ubuntu16-directfb)
           docker export "$CID" | gzip -6 > app/src/main/assets/ubuntu-rootfs.tgz
           docker rm "$CID"
@@ -701,6 +743,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-Ubuntu16-DirectFB-GPU-v5-apk
+          name: RealLinux-Ubuntu16-DirectFB-GPU-v6-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
