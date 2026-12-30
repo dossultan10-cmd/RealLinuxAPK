@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 7
-                  versionName = "7.0-oppo-a96-gpu-net"
+                  versionCode = 8
+                  versionName = "8.0-oppo-a96-selinux-display-fix"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -184,7 +184,7 @@ jobs:
                       android:background="#161B22"
                       android:fontFamily="monospace"
                       android:padding="8dp"
-                      android:text="Ubuntu 16.04 ARM64 v7 (Adreno 610 / ColorOS 13 + Internet)"
+                      android:text="Ubuntu 16.04 ARM64 v8 (Adreno 610 / ColorOS 13 + Internet)"
                       android:textColor="#E95420"
                       android:textSize="12sp" />
 
@@ -356,7 +356,7 @@ jobs:
                       if (event.action == MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
                           val x = (event.x / v.width * fbW).toInt().coerceIn(0, fbW - 1)
                           val y = (event.y / v.height * fbH).toInt().coerceIn(0, fbH - 1)
-                          thread { runShellCommand("DISPLAY=:1 xdotool mousemove $x $y click 1 >/dev/null 2>&1 &") }
+                          thread { runShellCommand("env DISPLAY=:1 xdotool mousemove $x $y click 1 >/dev/null 2>&1 &") }
                       }
                       true
                   }
@@ -505,31 +505,39 @@ jobs:
                       return
                   }
 
+                  File(rootfsDir, "root/.profile").writeText("export DISPLAY=:1\nexport LIBGL_ALWAYS_SOFTWARE=1\nexport QT_X11_NO_MITSHM=1\n")
+                  File(rootfsDir, "root/.bashrc").writeText("export DISPLAY=:1\nexport LIBGL_ALWAYS_SOFTWARE=1\nexport QT_X11_NO_MITSHM=1\n")
                   val guiScript = File(rootfsDir, "root/start-gui.sh")
                   guiScript.parentFile?.mkdirs()
                   guiScript.writeText(
                       "#!/bin/sh\n" +
                       "export DISPLAY=:1\n" +
+                      "export LIBGL_ALWAYS_SOFTWARE=1\n" +
+                      "export GALLIUM_DRIVER=llvmpipe\n" +
                       "export QT_X11_NO_MITSHM=1\n" +
                       "export GDK_USE_XFT=1\n" +
+                      "export XLIB_SKIP_ARGB_VISUALS=1\n" +
                       "mkdir -p /tmp/.X11-unix /tmp/fb\n" +
                       "chmod 1777 /tmp /tmp/.X11-unix /tmp/fb\n" +
                       "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/fb/Xvfb_screen0 /tmp/xvfb.log /tmp/openbox.log\n" +
-                      "echo \"[fb] Starting Xvfb (${fbW}x${fbH}x24)...\"\n" +
+                      "echo \"[fb] Starting Xvfb (${fbW}x${fbH}x24 software-only)...\"\n" +
                       "Xvfb :1 -screen 0 ${fbW}x${fbH}x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &\n" +
-                      "sleep 2\n" +
-                      "xsetroot -solid '#300A24' >/dev/null 2>&1 &\n" +
-                      "openbox >/tmp/openbox.log 2>&1 &\n" +
-                      "tint2 >/dev/null 2>&1 &\n" +
-                      "xterm -bg '#1e1e1e' -fg '#ffffff' -title 'Ubuntu 16.04 ARM64' >/dev/null 2>&1 &\n" +
-                      "echo \"[fb] Ubuntu desktop ready.\"\n"
+                      "i=0\n" +
+                      "while [ ! -S /tmp/.X11-unix/X1 ] && [ \$i -lt 20 ]; do sleep 0.5; i=\$((i+1)); done\n" +
+                      "if [ ! -S /tmp/.X11-unix/X1 ]; then echo \"[!] Xvfb socket :1 failed\"; cat /tmp/xvfb.log; exit 1; fi\n" +
+                      "env DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 xsetroot -solid '#300A24' >/dev/null 2>&1 &\n" +
+                      "env DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 openbox >/tmp/openbox.log 2>&1 &\n" +
+                      "env DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 tint2 >/dev/null 2>&1 &\n" +
+                      "env DISPLAY=:1 LIBGL_ALWAYS_SOFTWARE=1 xterm -bg '#1e1e1e' -fg '#ffffff' -title 'Ubuntu 16.04 ARM64' >/dev/null 2>&1 &\n" +
+                      "echo \"[fb] Desktop ready on DISPLAY=:1 (software rendering, safe /dev).\"\n"
                   )
                   guiScript.setExecutable(true, false)
 
                   val cmd = listOf(
                       prootBin.absolutePath, "--link2symlink", "-0",
                       "-r", rootfsDir.absolutePath,
-                      "-b", "/dev", "-b", "/proc", "-b", "/sys",
+                      "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom", "-b", "/dev/random",
+                      "-b", "/proc", "-b", "/sys",
                       "-w", "/root", "/bin/bash", "-l"
                   )
                   val pb = ProcessBuilder(cmd).redirectErrorStream(true)
@@ -538,6 +546,10 @@ jobs:
                   env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                   env["TERM"] = "xterm-256color"
                   env["DISPLAY"] = ":1"
+                  env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                  env["GALLIUM_DRIVER"] = "llvmpipe"
+                  env["QT_X11_NO_MITSHM"] = "1"
+                  env["XLIB_SKIP_ARGB_VISUALS"] = "1"
                   env["PROOT_TMP_DIR"] = tmpDir.absolutePath
                   env["PROOT_NO_SECCOMP"] = "1"
                   if (loaderBin.exists()) env["PROOT_LOADER"] = loaderBin.absolutePath
@@ -785,6 +797,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-Ubuntu16-OPPO-A96-v7-apk
+          name: RealLinux-Ubuntu16-OPPO-A96-v8-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
