@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "6.0-ubuntu16-directfb-tested"
+                  versionCode = 7
+                  versionName = "7.0-oppo-a96-gpu-net"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -111,10 +111,13 @@ jobs:
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <application
                   android:allowBackup="false"
                   android:hardwareAccelerated="true"
                   android:largeHeap="true"
+                  android:usesCleartextTraffic="true"
                   android:label="@string/app_name"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.RealLinux">
@@ -134,7 +137,7 @@ jobs:
 
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
-              <string name="app_name">Ubuntu 16.04 GPU</string>
+              <string name="app_name">Ubuntu 16.04</string>
           </resources>
           EOF
 
@@ -155,10 +158,13 @@ jobs:
               android:layout_height="match_parent"
               android:background="#0D1117">
 
-              <SurfaceView
-                  android:id="@+id/fbSurface"
+              <ImageView
+                  android:id="@+id/fbImageView"
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
+                  android:background="#300A24"
+                  android:contentDescription="Ubuntu Desktop Framebuffer"
+                  android:scaleType="fitXY"
                   android:visibility="gone" />
 
               <LinearLayout
@@ -178,7 +184,7 @@ jobs:
                       android:background="#161B22"
                       android:fontFamily="monospace"
                       android:padding="8dp"
-                      android:text="Ubuntu 16.04 ARM64 — Direct Framebuffer v6"
+                      android:text="Ubuntu 16.04 ARM64 v7 (Adreno 610 / ColorOS 13 + Internet)"
                       android:textColor="#E95420"
                       android:textSize="12sp" />
 
@@ -282,17 +288,16 @@ jobs:
           import android.annotation.SuppressLint
           import android.content.Context
           import android.graphics.Bitmap
-          import android.graphics.Rect
           import android.os.Bundle
           import android.system.Os
           import android.view.KeyEvent
           import android.view.MotionEvent
-          import android.view.SurfaceView
           import android.view.View
           import android.view.inputmethod.EditorInfo
           import android.view.inputmethod.InputMethodManager
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.TextView
@@ -305,6 +310,7 @@ jobs:
           import java.io.FileOutputStream
           import java.io.OutputStreamWriter
           import java.io.RandomAccessFile
+          import java.nio.ByteBuffer
           import java.nio.ByteOrder
           import java.nio.channels.FileChannel
           import kotlin.concurrent.thread
@@ -313,7 +319,7 @@ jobs:
               private val fbW = 800
               private val fbH = 480
 
-              private lateinit var fbSurface: SurfaceView
+              private lateinit var fbImageView: ImageView
               private lateinit var consoleContainer: LinearLayout
               private lateinit var inputBar: LinearLayout
               private lateinit var terminalOutput: TextView
@@ -334,7 +340,7 @@ jobs:
                   super.onCreate(savedInstanceState)
                   setContentView(R.layout.activity_main)
 
-                  fbSurface = findViewById(R.id.fbSurface)
+                  fbImageView = findViewById(R.id.fbImageView)
                   consoleContainer = findViewById(R.id.consoleContainer)
                   inputBar = findViewById(R.id.inputBar)
                   terminalOutput = findViewById(R.id.terminalOutput)
@@ -345,7 +351,8 @@ jobs:
                   cornerTypeBtn = findViewById(R.id.cornerTypeBtn)
                   toggleViewBtn = findViewById(R.id.toggleViewBtn)
 
-                  fbSurface.setOnTouchListener { v, event ->
+                  // Forward taps on ImageView straight to X11 via xdotool
+                  fbImageView.setOnTouchListener { v, event ->
                       if (event.action == MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
                           val x = (event.x / v.width * fbW).toInt().coerceIn(0, fbW - 1)
                           val y = (event.y / v.height * fbH).toInt().coerceIn(0, fbH - 1)
@@ -387,16 +394,29 @@ jobs:
 
               private fun showGui() {
                   showingGui = true
-                  fbSurface.visibility = View.VISIBLE
+                  fbImageView.visibility = View.VISIBLE
                   consoleContainer.visibility = View.GONE
                   toggleViewBtn.text = "CLI"
               }
 
               private fun showConsole() {
                   showingGui = false
-                  fbSurface.visibility = View.GONE
+                  fbImageView.visibility = View.GONE
                   consoleContainer.visibility = View.VISIBLE
                   toggleViewBtn.text = "GUI"
+              }
+
+              private fun configureNetwork(rootfsDir: File) {
+                  try {
+                      File(rootfsDir, "etc/resolv.conf").apply {
+                          parentFile?.mkdirs()
+                          writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+                      }
+                      File(rootfsDir, "etc/hosts").apply {
+                          parentFile?.mkdirs()
+                          writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
+                      }
+                  } catch (_: Exception) {}
               }
 
               private fun bootstrapAndLaunch() {
@@ -404,8 +424,8 @@ jobs:
                   val marker = File(rootfsDir, ".installed_v5")
                   val tmpDir = File(cacheDir, "proot_tmp").apply { mkdirs() }
                   if (!marker.exists()) {
-                      setStatus("Extracting offline Ubuntu 16.04 ARM64...")
-                      appendLine("[*] First launch: extracting Ubuntu 16.04 (No VNC / Direct FB)...")
+                      setStatus("Extracting Ubuntu 16.04 ARM64...")
+                      appendLine("[*] First launch: extracting Ubuntu 16.04 ARM64...")
                       try {
                           if (rootfsDir.exists()) rootfsDir.deleteRecursively()
                           rootfsDir.mkdirs()
@@ -462,10 +482,7 @@ jobs:
                           File(rootfsDir, "dev").mkdirs()
                           File(rootfsDir, "proc").mkdirs()
                           File(rootfsDir, "sys").mkdirs()
-                          File(rootfsDir, "etc/resolv.conf").apply {
-                              parentFile?.mkdirs()
-                              writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-                          }
+                          configureNetwork(rootfsDir)
                           marker.writeText("ok")
                           appendLine("[+] Extracted $count entries.")
                       } catch (e: Exception) {
@@ -473,6 +490,8 @@ jobs:
                           setStatus("Error")
                           return
                       }
+                  } else {
+                      configureNetwork(rootfsDir)
                   }
                   startProotShell(rootfsDir, tmpDir)
               }
@@ -499,11 +518,11 @@ jobs:
                       "echo \"[fb] Starting Xvfb (${fbW}x${fbH}x24)...\"\n" +
                       "Xvfb :1 -screen 0 ${fbW}x${fbH}x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &\n" +
                       "sleep 2\n" +
-                      "ls -la /tmp/fb\n" +
+                      "xsetroot -solid '#300A24' >/dev/null 2>&1 &\n" +
                       "openbox >/tmp/openbox.log 2>&1 &\n" +
                       "tint2 >/dev/null 2>&1 &\n" +
-                      "xterm >/dev/null 2>&1 &\n" +
-                      "echo \"[fb] Desktop started.\"\n"
+                      "xterm -bg '#1e1e1e' -fg '#ffffff' -title 'Ubuntu 16.04 ARM64' >/dev/null 2>&1 &\n" +
+                      "echo \"[fb] Ubuntu desktop ready.\"\n"
                   )
                   guiScript.setExecutable(true, false)
 
@@ -527,8 +546,8 @@ jobs:
                       val proc = pb.start()
                       shellProcess = proc
                       shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
-                      setStatus("Starting Ubuntu 16.04 direct framebuffer (v6)...")
-                      appendLine("=== Ubuntu 16.04 ARM64 — Direct GPU Surface v6 (No VNC) ===")
+                      setStatus("Starting Ubuntu 16.04 ARM64 v7 (Internet + GPU ImageView)...")
+                      appendLine("=== Ubuntu 16.04 ARM64 v7 — GPU ImageView + Internet ===")
                       appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
 
                       thread {
@@ -557,6 +576,17 @@ jobs:
                   }
               }
 
+              private fun shiftForMask(mask: Int): Int {
+                  if (mask == 0) return 0
+                  var m = mask
+                  var s = 0
+                  while ((m and 1) == 0 && s < 32) {
+                      m = m ushr 1
+                      s++
+                  }
+                  return s
+              }
+
               private fun startFramebufferRenderer(fbFile: File, proc: Process) {
                   var raf: RandomAccessFile? = null
                   try {
@@ -566,6 +596,10 @@ jobs:
                       var bpp = 0
                       var bytesPerLine = 0
                       var ncolors = 0
+                      var redMask = 0x00FF0000
+                      var greenMask = 0x0000FF00
+                      var blueMask = 0x000000FF
+                      var byteOrder = 0
                       var pixelOffset = 0
                       var ready = false
 
@@ -577,12 +611,16 @@ jobs:
                               val got = testRaf.read(hdr)
                               testRaf.close()
                               if (got == 100) {
-                                  val bb = java.nio.ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
+                                  val bb = ByteBuffer.wrap(hdr).order(ByteOrder.BIG_ENDIAN)
                                   headerSize = bb.getInt(0)
                                   width = bb.getInt(16)
                                   height = bb.getInt(20)
+                                  byteOrder = bb.getInt(28)
                                   bpp = bb.getInt(44)
                                   bytesPerLine = bb.getInt(48)
+                                  redMask = bb.getInt(56)
+                                  greenMask = bb.getInt(60)
+                                  blueMask = bb.getInt(64)
                                   ncolors = bb.getInt(76)
                                   pixelOffset = headerSize + ncolors * 12
                                   val need = pixelOffset.toLong() + bytesPerLine.toLong() * height.toLong()
@@ -603,48 +641,52 @@ jobs:
                           return
                       }
 
-                      appendLine("[+] XWD ready: ${width}x${height} bpp=$bpp stride=$bytesPerLine offset=$pixelOffset")
+                      val rShift = shiftForMask(if (redMask != 0) redMask else 0x00FF0000)
+                      val gShift = shiftForMask(if (greenMask != 0) greenMask else 0x0000FF00)
+                      val bShift = shiftForMask(if (blueMask != 0) blueMask else 0x000000FF)
+                      val rMask = if (redMask != 0) redMask else 0x00FF0000
+                      val gMask = if (greenMask != 0) greenMask else 0x0000FF00
+                      val bMask = if (blueMask != 0) blueMask else 0x000000FF
+
+                      appendLine("[+] Rendering ${width}x${height} bpp=$bpp bo=$byteOrder offset=$pixelOffset onto GPU ImageView")
                       runOnUiThread {
-                          setStatus("Ubuntu 16.04 Desktop Ready (${width}x${height})")
+                          setStatus("Ubuntu 16.04 Ready (${width}x${height})")
                           showGui()
                       }
 
                       val frameBytes = bytesPerLine * height
                       raf = RandomAccessFile(fbFile, "r")
                       val map = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, fbFile.length())
-                      val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                      val pixels = IntArray(width * height)
                       val raw = ByteArray(frameBytes)
+                      val pixels = IntArray(width * height)
+                      val bmpA = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                      val bmpB = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                      var useA = true
+                      val pixelOrder = if (byteOrder == 1) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
 
                       while (running && proc.isAlive) {
                           try {
-                              val holder = fbSurface.holder
-                              if (showingGui && holder.surface != null && holder.surface.isValid) {
+                              if (showingGui) {
                                   map.position(pixelOffset)
                                   map.get(raw, 0, frameBytes)
+                                  val pixBuf = ByteBuffer.wrap(raw).order(pixelOrder)
                                   var p = 0
                                   for (y in 0 until height) {
-                                      var rowIdx = y * bytesPerLine
+                                      val rowStart = y * bytesPerLine
                                       for (x in 0 until width) {
-                                          val b = raw[rowIdx].toInt() and 0xFF
-                                          val g = raw[rowIdx + 1].toInt() and 0xFF
-                                          val r = raw[rowIdx + 2].toInt() and 0xFF
+                                          val v = pixBuf.getInt(rowStart + x * 4)
+                                          val r = (v and rMask) ushr rShift
+                                          val g = (v and gMask) ushr gShift
+                                          val b = (v and bMask) ushr bShift
                                           pixels[p++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                                          rowIdx += 4
                                       }
                                   }
-                                  bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-                                  val canvas = try {
-                                      holder.lockHardwareCanvas()
-                                  } catch (_: Exception) {
-                                      holder.lockCanvas()
-                                  }
-                                  if (canvas != null) {
-                                      canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
-                                      holder.unlockCanvasAndPost(canvas)
-                                  }
+                                  val target = if (useA) bmpA else bmpB
+                                  target.setPixels(pixels, 0, width, 0, 0, width, height)
+                                  useA = !useA
+                                  runOnUiThread { fbImageView.setImageBitmap(target) }
                               }
-                              Thread.sleep(50)
+                              Thread.sleep(60)
                           } catch (_: Exception) {
                               Thread.sleep(100)
                           }
@@ -694,7 +736,7 @@ jobs:
           FROM --platform=linux/arm64 arm64v8/ubuntu:16.04
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              xvfb openbox tint2 xterm xdotool dbus-x11 x11-xserver-utils \
+              xvfb openbox tint2 xterm xdotool dbus-x11 x11-xserver-utils curl ca-certificates iputils-ping \
               && apt-get clean \
               && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
           DF
@@ -743,6 +785,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-Ubuntu16-DirectFB-GPU-v6-apk
+          name: RealLinux-Ubuntu16-OPPO-A96-v7-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
