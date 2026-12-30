@@ -756,7 +756,7 @@ jobs:
           echo "=== Live CI smoke test of Xvfb XWD header inside ARM64 container ==="
           docker run --rm --platform linux/arm64 ubuntu16-directfb sh -c '
             mkdir -p /tmp/.X11-unix /tmp/fb && chmod 1777 /tmp /tmp/.X11-unix /tmp/fb
-            Xvfb -help 2>&1 | grep -i -E 'selinux|extension' || true
+            Xvfb -help 2>&1 | grep -i -E "selinux|extension" || true
             Xvfb :1 -extension SELinux -screen 0 800x480x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
             sleep 3
             ls -la /tmp/fb
