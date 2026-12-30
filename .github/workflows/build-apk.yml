@@ -79,8 +79,8 @@ jobs:
                   applicationId = "com.reallinux.app"
                   minSdk = 26
                   targetSdk = 34
-                  versionCode = 8
-                  versionName = "8.0-oppo-a96-selinux-display-fix"
+                  versionCode = 9
+                  versionName = "9.0-ubuntu16-no-xselinux"
                   ndk {
                       abiFilters += listOf("arm64-v8a")
                   }
@@ -184,7 +184,7 @@ jobs:
                       android:background="#161B22"
                       android:fontFamily="monospace"
                       android:padding="8dp"
-                      android:text="Ubuntu 16.04 ARM64 v8 (Adreno 610 / ColorOS 13 + Internet)"
+                      android:text="Ubuntu 16.04 ARM64 v9 (Adreno 610 / ColorOS 13 + Internet)"
                       android:textColor="#E95420"
                       android:textSize="12sp" />
 
@@ -521,7 +521,7 @@ jobs:
                       "chmod 1777 /tmp /tmp/.X11-unix /tmp/fb\n" +
                       "rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/fb/Xvfb_screen0 /tmp/xvfb.log /tmp/openbox.log\n" +
                       "echo \"[fb] Starting Xvfb (${fbW}x${fbH}x24 software-only)...\"\n" +
-                      "Xvfb :1 -screen 0 ${fbW}x${fbH}x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &\n" +
+                      "Xvfb :1 -extension SELinux -screen 0 ${fbW}x${fbH}x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &\n" +
                       "i=0\n" +
                       "while [ ! -S /tmp/.X11-unix/X1 ] && [ \$i -lt 20 ]; do sleep 0.5; i=\$((i+1)); done\n" +
                       "if [ ! -S /tmp/.X11-unix/X1 ]; then echo \"[!] Xvfb socket :1 failed\"; cat /tmp/xvfb.log; exit 1; fi\n" +
@@ -559,7 +559,7 @@ jobs:
                       shellProcess = proc
                       shellWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
                       setStatus("Starting Ubuntu 16.04 ARM64 v7 (Internet + GPU ImageView)...")
-                      appendLine("=== Ubuntu 16.04 ARM64 v7 — GPU ImageView + Internet ===")
+                      appendLine("=== Ubuntu 16.04 ARM64 v9 — GPU ImageView + Internet ===")
                       appendLine("Tap top-left '⌨ TYPE' anytime to type commands.")
 
                       thread {
@@ -756,7 +756,8 @@ jobs:
           echo "=== Live CI smoke test of Xvfb XWD header inside ARM64 container ==="
           docker run --rm --platform linux/arm64 ubuntu16-directfb sh -c '
             mkdir -p /tmp/.X11-unix /tmp/fb && chmod 1777 /tmp /tmp/.X11-unix /tmp/fb
-            Xvfb :1 -screen 0 800x480x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
+            Xvfb -help 2>&1 | grep -i -E 'selinux|extension' || true
+            Xvfb :1 -extension SELinux -screen 0 800x480x24 -fbdir /tmp/fb -ac -nolisten tcp -noreset >/tmp/xvfb.log 2>&1 &
             sleep 3
             ls -la /tmp/fb
             cat /tmp/xvfb.log
@@ -797,6 +798,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealLinux-Ubuntu16-OPPO-A96-v8-apk
+          name: RealLinux-Ubuntu16-OPPO-A96-v9-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
